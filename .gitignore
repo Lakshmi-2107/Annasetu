@@ -1,0 +1,30 @@
+# Environment files
+backend/.env
+frontend/.env
+.env
+.env.*
+
+# Dependencies
+frontend/node_modules/
+backend/.venv/
+backend/venv/
+
+# Python
+__pycache__/
+*.pyc
+
+# Frontend build
+frontend/dist/
+
+# IDE
+.vscode/
+.idea/
+
+# Database/local files
+*.db
+*.sqlite
+*.sqlite3
+
+# OS
+.DS_Store
+Thumbs.db
