@@ -513,8 +513,11 @@ useEffect(() => {
             assigned_shop_id: Number(assignedShopId),
             face_descriptor: faceDescriptor
           });
-          login(res.data.access_token, 'beneficiary', res.data.profile);
-          onLoginSuccess();
+          console.log("NEW BENEFICIARY REGISTER RESPONSE:", res.data);
+console.log("NEW BENEFICIARY PROFILE:", res.data.profile);
+
+login(res.data.access_token, 'beneficiary', res.data.profile);
+onLoginSuccess();
         } else {
           const res = await api.post('/auth/login/beneficiary', {
             ration_card_number: rationCard,

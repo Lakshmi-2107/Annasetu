@@ -154,6 +154,53 @@ class Inventory(Base):
     shop = relationship("Shop", back_populates="inventory")
     product = relationship("Product", back_populates="inventory_items")
 
+class StockAllocation(Base):
+    __tablename__ = "stock_allocations"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id"),
+        nullable=False
+    )
+
+    product_id = Column(
+        Integer,
+        ForeignKey("products.id"),
+        nullable=False
+    )
+
+    quantity = Column(Float, nullable=False)
+
+    status = Column(
+        String,
+        default="PENDING"
+    )
+
+    allocated_at = Column(
+        DateTime,
+        default=datetime.utcnow
+    )
+
+    received_at = Column(
+        DateTime,
+        nullable=True
+    )
+
+    allocated_by = Column(
+        String,
+        nullable=True
+    )
+
+    notes = Column(
+        Text,
+        nullable=True
+    )
+
+    shop = relationship("Shop")
+    product = relationship("Product")
+
 class Token(Base):
     __tablename__ = "tokens"
 

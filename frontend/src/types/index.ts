@@ -60,9 +60,33 @@ export interface EntitlementData {
   ration_card_number: string;
   category: string;
   family_members_count: number;
+
+  assigned_shop_id?: number | null;
+
+  assigned_shop?: {
+    id: number;
+    fps_id?: string | null;
+    shop_name?: string | null;
+    district?: string | null;
+    pincode?: string | null;
+    state?: string | null;
+    address?: string | null;
+    current_queue_count: number;
+    est_wait_per_person_mins: number;
+    dealer_name?: string | null;
+  };
+
   monthly_quota: QuotaBreakdown;
   quota_drawn_this_month: QuotaBreakdown;
   quota_remaining: QuotaBreakdown;
+
+  collection_summary?: {
+    collected: boolean;
+    total_collected_kg: number;
+    last_collection_date?: string | null;
+    last_collection_method?: string | null;
+  };
+
   verification_status: string;
 }
 

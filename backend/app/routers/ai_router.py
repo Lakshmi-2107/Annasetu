@@ -3,6 +3,11 @@ from app.schemas import (
     QueueSlotRecommendationRequest, DemandForecastRequest,
     FraudCheckRequest, ChatbotRequest, GrievanceAIProcessRequest
 )
+
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import Beneficiary
 from app.ai_agents.queue_agent import QueueSchedulingAgent
 from app.ai_agents.inventory_agent import InventoryDemandForecastingAgent
 from app.ai_agents.fraud_agent import FraudDetectionAgent
@@ -22,11 +27,18 @@ def get_queue_recommendation(req: QueueSlotRecommendationRequest):
         est_mins_per_person=4.5,
         is_priority=req.is_priority
     )
-
 @router.post("/demand-forecast")
-def get_demand_forecast(req: DemandForecastRequest):
+def get_demand_forecast(
+    req: DemandForecastRequest,
+    db: Session = Depends(get_db)
+):
     agent = InventoryDemandForecastingAgent()
-    return agent.forecast_shop_demand(total_registered_beneficiaries=1250)
+
+    total_registered = db.query(Beneficiary).count()
+
+    return agent.forecast_shop_demand(
+        total_registered_beneficiaries=total_registered
+    )
 
 @router.post("/fraud-risk-analysis")
 def analyze_fraud_risk(req: FraudCheckRequest):

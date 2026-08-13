@@ -110,7 +110,7 @@ def get_dealer_queue(dealer_id: int, db: Session = Depends(get_db)):
         "queue": queue_list
     }
 
-@router.post("/update-token-status")
+
 @router.post("/update-token-status")
 def update_token_status(req: UpdateTokenStatusRequest, db: Session = Depends(get_db)):
     tok = db.query(Token).filter(Token.id == req.token_id).first()
@@ -212,12 +212,49 @@ def search_beneficiary(query: str, db: Session = Depends(get_db)):
 
 @router.post("/issue-ration")
 def issue_ration(req: IssueRationRequest, db: Session = Depends(get_db)):
-    ben = db.query(Beneficiary).filter(Beneficiary.id == req.beneficiary_id).first()
-    if not ben:
-        raise HTTPException(status_code=404, detail="Beneficiary not found")
 
-    # Check if beneficiary has ALREADY claimed ration in current month (Strict Single Monthly Claim Enforcement)
-    first_day_month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0)
+    ben = db.query(Beneficiary).filter(
+        Beneficiary.id == req.beneficiary_id
+    ).first()
+
+    if not ben:
+        raise HTTPException(
+            status_code=404,
+            detail="Beneficiary not found"
+        )
+
+    # ---------------------------------------------------------
+    # GET THE BENEFICIARY'S ACTUAL ASSIGNED FPS
+    # ---------------------------------------------------------
+    actual_shop_id = ben.assigned_shop_id
+
+    if not actual_shop_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Beneficiary does not have an assigned FPS."
+        )
+
+    shop = db.query(Shop).filter(
+        Shop.id == actual_shop_id
+    ).first()
+
+    if not shop:
+        raise HTTPException(
+            status_code=404,
+            detail="Assigned FPS shop not found."
+        )
+
+    # ---------------------------------------------------------
+    # CHECK MONTHLY CLAIM
+    # ---------------------------------------------------------
+    first_day_month = datetime.utcnow().replace(
+        day=1,
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0
+    )
+
     existing_tx = db.query(Transaction).filter(
         Transaction.beneficiary_id == req.beneficiary_id,
         Transaction.created_at >= first_day_month
@@ -226,13 +263,30 @@ def issue_ration(req: IssueRationRequest, db: Session = Depends(get_db)):
     if existing_tx:
         raise HTTPException(
             status_code=400,
-            detail=f"Quota Claim Blocked: Beneficiary '{ben.head_of_family}' (Card: {ben.ration_card_number}) has already drawn their ration for this month on {existing_tx.created_at.strftime('%Y-%m-%d')}. Multiple claims in a single month are strictly prohibited under NFSA rules."
+            detail=(
+                f"Quota Claim Blocked: Beneficiary "
+                f"'{ben.head_of_family}' "
+                f"(Card: {ben.ration_card_number}) "
+                f"has already drawn their ration for this month "
+                f"on {existing_tx.created_at.strftime('%Y-%m-%d')}."
+            )
         )
 
-    # AI Fraud Detection Check
+    # ---------------------------------------------------------
+    # AI FRAUD DETECTION
+    # ---------------------------------------------------------
     fraud_agent = FraudDetectionAgent()
-    total_qty = sum(req.items.values())
-    allowed_total = (ben.family_members_count * 5.0) if ben.category != "AAY" else 35.0
+
+    total_qty = sum(
+        float(qty or 0)
+        for qty in req.items.values()
+    )
+
+    allowed_total = (
+        35.0
+        if ben.category == "AAY"
+        else ben.family_members_count * 5.0
+    )
 
     fraud_res = fraud_agent.analyze_transaction_risk(
         biometric_score=96.5 if req.biometric_verified else 62.0,
@@ -244,83 +298,195 @@ def issue_ration(req: IssueRationRequest, db: Session = Depends(get_db)):
     if fraud_res["recommended_action"] == "FREEZE_AND_AUDIT":
         raise HTTPException(
             status_code=400,
-            detail=f"Transaction Blocked by AI Fraud Agent: {fraud_res['reasons'][0]}"
+            detail=(
+                f"Transaction Blocked by AI Fraud Agent: "
+                f"{fraud_res['reasons'][0]}"
+            )
         )
 
-    # Deduct items from Shop Inventory
-    for code, qty in req.items.items():
-        prod = db.query(Product).filter(Product.code == code).first()
-        if prod:
-            inv = db.query(Inventory).filter(
-                Inventory.shop_id == req.shop_id,
-                Inventory.product_id == prod.id
-            ).first()
-            if inv:
-                inv.stock_available = max(0.0, inv.stock_available - qty)
+    # ---------------------------------------------------------
+    # VALIDATE AND DEDUCT ACTUAL FPS INVENTORY
+    # ---------------------------------------------------------
+    inventory_updates = []
 
-    # Create Transaction Record
+    for code, qty in req.items.items():
+
+        qty = float(qty or 0)
+
+        if qty <= 0:
+            continue
+
+        # Find product
+        prod = db.query(Product).filter(
+            Product.code == code
+        ).first()
+
+        if not prod:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Product '{code}' not found."
+            )
+
+        # IMPORTANT:
+        # Use beneficiary's actual assigned FPS
+        # NOT req.shop_id
+        inv = db.query(Inventory).filter(
+            Inventory.shop_id == actual_shop_id,
+            Inventory.product_id == prod.id
+        ).first()
+
+        if not inv:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"{prod.name} is not available in "
+                    f"FPS {shop.fps_id} inventory."
+                )
+            )
+
+        available = float(inv.stock_available or 0)
+
+        # Prevent negative stock
+        if available < qty:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Insufficient {prod.name} stock. "
+                    f"Available: {available} {prod.unit}, "
+                    f"Requested: {qty} {prod.unit}."
+                )
+            )
+
+        # Deduct stock
+        old_stock = available
+        inv.stock_available = available - qty
+
+        # Make sure allocated stock remains valid
+        inv.stock_allocated = float(
+            inv.stock_allocated or 0
+        )
+
+        inventory_updates.append({
+            "product": prod.name,
+            "product_code": prod.code,
+            "old_stock": old_stock,
+            "distributed": qty,
+            "new_stock": inv.stock_available,
+            "shop_id": actual_shop_id
+        })
+
+    # ---------------------------------------------------------
+    # CREATE TRANSACTION
+    # ---------------------------------------------------------
     tx_code = f"TXN-{uuid.uuid4().hex[:8].upper()}"
+
     tx = Transaction(
         transaction_code=tx_code,
         token_id=req.token_id,
         beneficiary_id=req.beneficiary_id,
         dealer_id=req.dealer_id,
-        shop_id=req.shop_id,
+
+        # IMPORTANT:
+        # Store the actual FPS, not potentially incorrect
+        # frontend shop_id.
+        shop_id=actual_shop_id,
+
         items_json=json.dumps(req.items),
         total_amount=req.total_amount,
         payment_mode=req.payment_mode,
         biometric_verified=req.biometric_verified
     )
+
     db.add(tx)
 
-    # If Token exists, mark status as 'collected' and preserve in transaction history
+    # ---------------------------------------------------------
+    # UPDATE TOKEN
+    # ---------------------------------------------------------
     if req.token_id:
-        tok = db.query(Token).filter(Token.id == req.token_id).first()
+
+        tok = db.query(Token).filter(
+            Token.id == req.token_id
+        ).first()
 
         if tok:
+
             tok.status = "collected"
 
-            shop = db.query(Shop).filter(Shop.id == tok.shop_id).first()
+            # Use the actual assigned shop
+            shop = db.query(Shop).filter(
+                Shop.id == actual_shop_id
+            ).first()
 
             if shop:
+
                 remaining = (
                     db.query(Token)
                     .filter(
                         Token.shop_id == shop.id,
-                        Token.status.in_(["booked", "waiting", "called"])
+                        Token.status.in_(
+                            ["booked", "waiting", "called"]
+                        )
                     )
                     .order_by(Token.created_at.asc())
                     .all()
                 )
 
-                for index, t in enumerate(remaining, start=1):
+                for index, t in enumerate(
+                    remaining,
+                    start=1
+                ):
                     t.queue_position = index
-                    t.estimated_wait_minutes = index * int(shop.est_wait_per_person_mins)
+                    t.estimated_wait_minutes = (
+                        index *
+                        int(shop.est_wait_per_person_mins or 0)
+                    )
 
                 shop.current_queue_count = len(remaining)
-    # Record Audit Log for transaction
+
+    # ---------------------------------------------------------
+    # AUDIT LOG
+    # ---------------------------------------------------------
     from app.models import AuditLog
+
     audit = AuditLog(
         action="ISSUE_RATION",
         performed_by=f"Dealer-{req.dealer_id}",
         role="dealer",
         entity_type="transaction",
-        entity_id=tx.transaction_code,
-        details_json=json.dumps({"beneficiary_id": req.beneficiary_id, "amount": req.total_amount})
-        )
+        entity_id=tx_code,
+        details_json=json.dumps({
+            "beneficiary_id": req.beneficiary_id,
+            "shop_id": actual_shop_id,
+            "amount": req.total_amount,
+            "inventory_updates": inventory_updates
+        })
+    )
+
     db.add(audit)
 
+    # ---------------------------------------------------------
+    # COMMIT EVERYTHING
+    # ---------------------------------------------------------
     db.commit()
 
-    return{
-            "message": "Ration distribution completed successfully!",
-            "transaction_code": tx.transaction_code,
-            "total_amount": tx.total_amount,
-            "items": req.items,
-            "biometric_verified": req.biometric_verified,
-            "token_status": "collected",
-            "fraud_risk_score": fraud_res["risk_score"]
-                }
+    # Refresh transaction
+    db.refresh(tx)
+
+    # ---------------------------------------------------------
+    # RETURN RESULT
+    # ---------------------------------------------------------
+    return {
+        "message": "Ration distribution completed successfully!",
+        "transaction_code": tx.transaction_code,
+        "total_amount": tx.total_amount,
+        "items": req.items,
+        "biometric_verified": req.biometric_verified,
+        "token_status": "collected",
+        "fraud_risk_score": fraud_res["risk_score"],
+        "shop_id": actual_shop_id,
+        "fps_id": shop.fps_id,
+        "inventory_updates": inventory_updates
+    }
  
 @router.get("/monthly-distribution-report/{shop_id}")
 def get_monthly_distribution_report(
@@ -430,9 +596,21 @@ def get_shop_inventory(shop_id: int, db: Session = Depends(get_db)):
 
 @router.post("/update-stock")
 def update_shop_stock(req: StockUpdate, db: Session = Depends(get_db)):
-    prod = db.query(Product).filter(Product.code == req.product_code).first()
+    prod = db.query(Product).filter(
+        Product.code == req.product_code
+    ).first()
+
     if not prod:
-        raise HTTPException(status_code=404, detail="Product not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Product not found"
+        )
+
+    if req.add_quantity is None or float(req.add_quantity) <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Restock quantity must be greater than 0"
+        )
 
     inv = db.query(Inventory).filter(
         Inventory.shop_id == req.shop_id,
@@ -443,16 +621,48 @@ def update_shop_stock(req: StockUpdate, db: Session = Depends(get_db)):
         inv = Inventory(
             shop_id=req.shop_id,
             product_id=prod.id,
-            stock_available=req.add_quantity
+            stock_available=float(req.add_quantity)
         )
         db.add(inv)
     else:
-        inv.stock_available += req.add_quantity
+        inv.stock_available = (
+            float(inv.stock_available or 0)
+            + float(req.add_quantity)
+        )
 
     inv.last_restocked = datetime.utcnow()
+
     db.commit()
+    db.refresh(inv)
 
     return {
         "message": f"Added {req.add_quantity} {prod.unit} of {prod.name} to shop stock.",
-        "new_balance": inv.stock_available
+        "shop_id": req.shop_id,
+        "product_id": prod.id,
+        "product_code": prod.code,
+        "product_name": prod.name,
+        "added_quantity": float(req.add_quantity),
+        "new_balance": float(inv.stock_available or 0),
+        "stock_available": float(inv.stock_available or 0)
     }
+@router.get("/announcements")
+def list_dealer_announcements(db: Session = Depends(get_db)):
+    from app.models import Announcement
+
+    announcements = (
+        db.query(Announcement)
+        .order_by(Announcement.created_at.desc())
+        .all()
+    )
+
+    return [
+        {
+            "id": announcement.id,
+            "title": announcement.title,
+            "content": announcement.content,
+            "category": announcement.category,
+            "publisher": announcement.publisher,
+            "date": announcement.created_at.strftime("%Y-%m-%d %I:%M %p")
+        }
+        for announcement in announcements
+    ]

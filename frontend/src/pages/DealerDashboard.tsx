@@ -18,7 +18,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
   const { user } = useAuth();
   const profile: any = user?.profile || {};
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'verif' | 'qr' | 'inventory' | 'report' | 'delivery'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'verif' | 'qr' | 'inventory' | 'report' | 'delivery' | 'announcements'>('overview');
   const [verifyInput, setVerifyInput] = useState('');
   const [verifiedResult, setVerifiedResult] = useState<any>(null);
   const [verifying, setVerifying] = useState(false);
@@ -32,6 +32,9 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
   const [queue, setQueue] = useState<any[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [distributionReport, setDistributionReport] = useState<any | null>(null);
+  const [announcements, setAnnouncements] = useState<any[]>([]);
+  const [incomingAllocations, setIncomingAllocations] = useState<any[]>([]);
+  const [receivingAllocationId, setReceivingAllocationId] = useState<number | null>(null);
 
   // Home Delivery State
   const [deliveryOrders, setDeliveryOrders] = useState<any[]>([]);
@@ -61,19 +64,28 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
     if (!profile?.id) return;
     try {
       const dealerId = profile.id;
-      const [qRes, invRes, repRes] = await Promise.all([
+      const [qRes, invRes, repRes, announcementsRes, allocationsRes] = await Promise.all([
         api.get(`/dealer/queue/${dealerId}`),
-        api.get(`/dealer/inventory/${dealerId}`),
-       api.get(`/dealer/monthly-distribution-report/${profile?.shop_id}`)
+        api.get(`/dealer/inventory/${profile.shop_id}`),
+        api.get(`/dealer/monthly-distribution-report/${profile?.shop_id}`),
+        api.get(`/dealer/announcements`),
+        api.get('/admin/stock-allocations')
       ]);
       if (qRes.data?.queue) setQueue(qRes.data.queue);
       if (invRes.data) setInventory(invRes.data);
       if (repRes.data) setDistributionReport(repRes.data);
+      setAnnouncements(announcementsRes.data || []);
+      const allocations = Array.isArray(allocationsRes.data)
+        ? allocationsRes.data
+        : allocationsRes.data?.allocations || [];
+      setIncomingAllocations(allocations.filter((allocation: any) => Number(allocation?.shop_id) === Number(profile.shop_id)));
     }  catch (err) {
           console.error("Failed to fetch dealer data:", err);
           setQueue([]);
           setInventory([]);
           setDistributionReport(null);
+          setAnnouncements([]);
+      setIncomingAllocations([]);
         }
   };
 
@@ -409,22 +421,60 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
     }
   };
 
-  const handleAddStock = async () => {
+  const handleReceiveAllocation = async (allocationId: number) => {
+    if (!allocationId) return;
     try {
-      const shopId = profile.shop_id;
-      await api.post('/dealer/update-stock', {
-        shop_id: shopId,
-        product_code: stockProduct,
-        add_quantity: stockAddQty
-      });
-      fetchDealerData();
-      alert(`Successfully added ${stockAddQty} units to stock!`);
+      setReceivingAllocationId(allocationId);
+      await api.post(`/admin/stock-allocations/${allocationId}/receive`);
+      await fetchDealerData();
+      alert('Stock allocation received successfully. Your available inventory has been updated.');
     } catch (err: any) {
-      alert(err.response?.data?.detail || "Failed to update stock in database.");
+      console.error('FAILED TO RECEIVE ALLOCATION:', err);
+      alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to receive allocated stock.');
+    } finally {
+      setReceivingAllocationId(null);
     }
   };
 
-  const handleTabChange = (tab: 'overview' | 'verif' | 'qr' | 'inventory' | 'report' | 'delivery') => {
+  const handleAddStock = async () => {
+  try {
+    const shopId = Number(profile?.shop_id);
+
+    if (!Number.isInteger(shopId) || shopId <= 0) {
+      alert("Dealer FPS shop is not configured.");
+      return;
+    }
+
+    if (!stockAddQty || stockAddQty <= 0) {
+      alert("Enter a valid restock quantity.");
+      return;
+    }
+
+    const res = await api.post('/dealer/update-stock', {
+      shop_id: shopId,
+      product_code: stockProduct,
+      add_quantity: Number(stockAddQty)
+    });
+
+    console.log("RESTOCK RESPONSE:", res.data);
+
+    await fetchDealerData();
+
+    alert(
+      `Successfully added ${stockAddQty} units.\n` +
+      `New ${stockProduct} balance: ${res.data.new_balance}`
+    );
+  } catch (err: any) {
+    console.error("RESTOCK FAILED:", err);
+
+    alert(
+      err?.response?.data?.detail ||
+      "Failed to update stock in database."
+    );
+  }
+};
+
+  const handleTabChange = (tab: 'overview' | 'verif' | 'qr' | 'inventory' | 'report' | 'delivery' | 'announcements') => {
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -526,6 +576,19 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
             </span>
           )}
         </button>
+        <button
+          onClick={() => handleTabChange('announcements')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+            activeTab === 'announcements' ? 'bg-amber-600 text-white shadow-gold' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <AlertCircle className="w-4 h-4" /> Official Announcements
+          {announcements.length > 0 && (
+            <span className="min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center">
+              {announcements.length}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Overview Tab Content */}
@@ -548,16 +611,48 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
               color="emerald"
             />
             <StatCard
-              title="Rice Stock Balance"
-              value={`${inventory.find(i => i.product_code === 'RICE')?.stock_available || 0} kg`}
-              subtitle="Subsidized Rate "
+              title="Total Food Stock"
+              value={(() => {
+                const totalKg = inventory
+                  .filter((i) => i.unit === 'kg')
+                  .reduce(
+                    (sum, i) => sum + Number(i.stock_available || 0),
+                    0
+                  );
+
+                const totalLiters = inventory
+                  .filter((i) => i.unit === 'liter')
+                  .reduce(
+                    (sum, i) => sum + Number(i.stock_available || 0),
+                    0
+                  );
+
+                if (totalKg > 0 && totalLiters > 0) {
+                  return `${totalKg.toLocaleString()} kg + ${totalLiters.toLocaleString()} L`;
+                }
+
+                if (totalKg > 0) {
+                  return `${totalKg.toLocaleString()} kg`;
+                }
+
+                if (totalLiters > 0) {
+                  return `${totalLiters.toLocaleString()} L`;
+                }
+
+                return '0';
+              })()}
+              subtitle="Total stock across all ration commodities"
               icon={Package}
               color="sky"
             />
             <StatCard
               title="Queue Wait Time"
-              value={`${queue.length > 0 ? `${queue.length * 4} mins` : "0 mins"}`}
-              subtitle={queue.length > 0 ? "Estimated processing delay" : "Counter free (0 wait time)"}
+              value={queue.length > 0 ? `${queue.length * 4} mins` : '0 mins'}
+              subtitle={
+                queue.length > 0
+                  ? 'Estimated processing delay'
+                  : 'Counter free (0 wait time)'
+              }
               icon={Building2}
               color="purple"
             />
@@ -632,6 +727,91 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Official Government Announcements Tab */}
+      {activeTab === 'announcements' && (
+        <div className="space-y-6 animate-in fade-in max-w-4xl mx-auto">
+          <div className="glass-panel p-6 sm:p-8 rounded-3xl border border-slate-800 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5 text-amber-400" />
+                  Official Government Announcements
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Important PDS directives published for Fair Price Shop dealers
+                </p>
+              </div>
+              <span className="text-[10px] font-bold font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-full">
+                OFFICIAL
+              </span>
+            </div>
+
+            {announcements.length === 0 ? (
+              <div className="p-8 text-center rounded-2xl bg-slate-950 border border-slate-800">
+                <AlertCircle className="w-8 h-8 mx-auto text-slate-600 mb-3" />
+                <p className="text-sm font-bold text-slate-300">No Government Announcements</p>
+                <p className="text-xs text-slate-500 mt-1">New official PDS notices will appear here.</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {announcements.map((announcement) => {
+                  const isEmergency = announcement.category === 'Emergency Alert';
+                  const isQuota = announcement.category === 'Quota Update';
+                  const isTiming = announcement.category === 'Shop Timing';
+
+                  const cardClass = isEmergency
+                    ? 'border-red-500/40 bg-red-500/5'
+                    : isQuota
+                    ? 'border-emerald-500/30 bg-emerald-500/5'
+                    : isTiming
+                    ? 'border-amber-500/30 bg-amber-500/5'
+                    : 'border-sky-500/30 bg-sky-500/5';
+
+                  const categoryClass = isEmergency
+                    ? 'text-red-400 bg-red-500/10 border-red-500/20'
+                    : isQuota
+                    ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                    : isTiming
+                    ? 'text-amber-400 bg-amber-500/10 border-amber-500/20'
+                    : 'text-sky-400 bg-sky-500/10 border-sky-500/20';
+
+                  return (
+                    <div key={announcement.id} className={`p-4 sm:p-5 rounded-2xl border ${cardClass}`}>
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className={`text-[10px] font-bold uppercase font-mono px-2.5 py-1 rounded-full border ${categoryClass}`}>
+                            {announcement.category}
+                          </span>
+                          {isEmergency && (
+                            <span className="text-[9px] font-bold text-red-400 uppercase font-mono">
+                              ⚠ Important
+                            </span>
+                          )}
+                        </div>
+                        <div>
+                          <h3 className="text-sm sm:text-base font-bold text-slate-100">
+                            {announcement.title}
+                          </h3>
+                          <p className="text-xs text-slate-300 leading-relaxed mt-2">
+                            {announcement.content}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-slate-500 font-mono border-t border-slate-800/70 pt-3">
+                          <span>
+                            Published by: <strong className="text-slate-400">{announcement.publisher}</strong>
+                          </span>
+                          <span>{announcement.date}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -770,6 +950,57 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
           <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
             <Package className="w-4 h-4 text-sky-400" /> FPS Warehouse Stock Inventory & Restock Batch Management
           </h3>
+
+          {/* Incoming Stock Allocations */}
+          <div className="glass-panel p-5 rounded-2xl border border-sky-500/20 bg-sky-500/5 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h4 className="font-bold text-slate-100 flex items-center gap-2 text-sm">
+                  <Truck className="w-4 h-4 text-sky-400" /> Incoming Stock
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-1">Stock allocated to this FPS by the District Supply Office.</p>
+              </div>
+              {incomingAllocations.filter((a) => String(a?.status || '').toUpperCase() === 'PENDING').length > 0 && (
+                <span className="text-[10px] font-mono text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-1 rounded-full">
+                  {incomingAllocations.filter((a) => String(a?.status || '').toUpperCase() === 'PENDING').length} PENDING
+                </span>
+              )}
+            </div>
+            {incomingAllocations.length === 0 ? (
+              <div className="p-5 rounded-xl bg-slate-950 text-center text-xs text-slate-500 font-mono">No stock allocations have been assigned to this FPS.</div>
+            ) : (
+              <div className="space-y-3">
+                {incomingAllocations.map((allocation: any, index: number) => {
+                  const allocationId = Number(allocation?.allocation_id ?? allocation?.id);
+                  const status = String(allocation?.status || 'PENDING').toUpperCase();
+                  const quantity = Number(allocation?.quantity ?? allocation?.allocated_quantity ?? 0);
+                  const unit = allocation?.unit || 'kg';
+                  const product = allocation?.product_name || allocation?.product || allocation?.product_code || 'Unknown Product';
+                  const allocatedBy = allocation?.allocated_by || allocation?.officer_name || allocation?.created_by || 'District Supply Office';
+                  const dateValue = allocation?.allocated_at || allocation?.created_at || allocation?.createdAt;
+                  const date = dateValue ? new Date(dateValue).toLocaleDateString() : '—';
+                  const isPending = status === 'PENDING';
+                  return (
+                    <div key={allocationId || `${product}-${index}`} className="p-4 bg-slate-950 rounded-xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="font-bold text-slate-100">{product}</div>
+                        <div className="text-xs text-sky-400 font-mono mt-1">{quantity.toLocaleString()} {unit}</div>
+                        <div className="text-[10px] text-slate-500 mt-1">Allocation #{allocationId || '—'} • By {allocatedBy} • {date}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2 py-1 rounded-full border text-[9px] font-bold uppercase ${status === 'RECEIVED' ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' : 'text-amber-400 bg-amber-500/10 border-amber-500/20'}`}>{status}</span>
+                        {isPending && allocationId > 0 && (
+                          <button type="button" onClick={() => handleReceiveAllocation(allocationId)} disabled={receivingAllocationId === allocationId} className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-[10px] px-3 py-2 rounded-lg transition">
+                            {receivingAllocationId === allocationId ? 'Receiving...' : 'Receive Stock'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {inventory.map((item) => (
@@ -1095,7 +1326,7 @@ export const DealerDashboard: React.FC<DealerDashboardProps> = ({ onBackToHome }
                             {order.order_code || `ORDER-${order.id}`}
                           </span>
                           <span className={`px-2 py-1 rounded-full border text-[9px] font-bold uppercase ${getDeliveryStatusClass(status)}`}>
-                            {status.replaceAll('_', ' ')}
+                            {status.replace(/_/g, ' ')}
                           </span>
                         </div>
                         <p className="text-[10px] text-slate-500 mt-1 font-mono">

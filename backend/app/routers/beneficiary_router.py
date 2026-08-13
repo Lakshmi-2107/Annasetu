@@ -15,7 +15,10 @@ from app.ai_agents.notification_agent import NotificationAgent
 router = APIRouter(prefix="/api/beneficiary", tags=["Beneficiary Portal"])
 
 @router.get("/entitlement/{beneficiary_id}")
-def get_entitlement(beneficiary_id: int, db: Session = Depends(get_db)):
+def get_entitlement(
+    beneficiary_id: int,
+    db: Session = Depends(get_db)
+):
     ben = db.query(Beneficiary).filter(
         Beneficiary.id == beneficiary_id
     ).first()
@@ -52,28 +55,111 @@ def get_entitlement(beneficiary_id: int, db: Session = Depends(get_db)):
         day=1,
         hour=0,
         minute=0,
-        second=0
+        second=0,
+        microsecond=0
     )
+
+    # ---------------------------------------------------------
+    # MONTHLY TRANSACTIONS
+    # Includes:
+    # 1. Normal FPS ration collection
+    # 2. Completed home delivery
+    # ---------------------------------------------------------
 
     monthly_txs = db.query(Transaction).filter(
         Transaction.beneficiary_id == beneficiary_id,
         Transaction.created_at >= first_day_month
+    ).order_by(
+        Transaction.created_at.desc()
     ).all()
 
     rice_drawn = 0.0
     wheat_drawn = 0.0
     sugar_drawn = 0.0
 
+    total_ration_drawn = 0.0
+
+    last_collection_date = None
+    last_collection_method = None
+
     for tx in monthly_txs:
         try:
             items = json.loads(tx.items_json)
-            rice_drawn += float(items.get("RICE", 0.0))
-            wheat_drawn += float(items.get("WHEAT", 0.0))
-            sugar_drawn += float(items.get("SUGAR", 0.0))
+
+            rice = float(
+                items.get("RICE", 0.0)
+            )
+
+            wheat = float(
+                items.get("WHEAT", 0.0)
+            )
+
+            sugar = float(
+                items.get("SUGAR", 0.0)
+            )
+
+            rice_drawn += rice
+            wheat_drawn += wheat
+            sugar_drawn += sugar
+
+            total_ration_drawn += (
+                rice +
+                wheat +
+                sugar
+            )
+
+            if (
+                last_collection_date is None
+                or (
+                    tx.created_at
+                    and tx.created_at > last_collection_date
+                )
+            ):
+                last_collection_date = tx.created_at
+
+                last_collection_method = (
+                    tx.payment_mode
+                    if tx.payment_mode
+                    else "FPS Collection"
+                )
+
         except Exception:
             pass
 
-    quota = verification["calculated_monthly_entitlement"]
+    # ---------------------------------------------------------
+    # MONTHLY QUOTA
+    # ---------------------------------------------------------
+
+    quota = verification[
+        "calculated_monthly_entitlement"
+    ]
+
+    # ---------------------------------------------------------
+    # LIVE QUEUE
+    # ---------------------------------------------------------
+
+    active_queue_count = (
+        db.query(Token)
+        .filter(
+            Token.shop_id == shop.id,
+            Token.status.in_(
+                ["booked", "waiting", "called"]
+            )
+        )
+        .count()
+        if shop
+        else 0
+    )
+
+    estimated_wait = (
+        active_queue_count * 5
+        if active_queue_count > 0
+        else 0
+    )
+
+    # ---------------------------------------------------------
+    # REMAINING QUOTA
+    # ---------------------------------------------------------
 
     remaining_rice = max(
         0.0,
@@ -89,6 +175,16 @@ def get_entitlement(beneficiary_id: int, db: Session = Depends(get_db)):
         0.0,
         quota["sugar_kg"] - sugar_drawn
     )
+
+    # ---------------------------------------------------------
+    # COLLECTION STATUS
+    # ---------------------------------------------------------
+
+    ration_collected = total_ration_drawn > 0
+
+    # ---------------------------------------------------------
+    # RESPONSE
+    # ---------------------------------------------------------
 
     return {
         "beneficiary_id": ben.id,
@@ -107,28 +203,93 @@ def get_entitlement(beneficiary_id: int, db: Session = Depends(get_db)):
             "pincode": shop.pincode,
             "state": shop.state,
             "address": shop.address,
-            "current_queue_count": shop.current_queue_count or 0,
-            "est_wait_per_person_mins": shop.est_wait_per_person_mins or 0,
-            "dealer_name": dealer.name if dealer else None
+
+            "current_queue_count": active_queue_count,
+            "est_wait_per_person_mins": estimated_wait,
+
+            "dealer_name": (
+                dealer.name
+                if dealer
+                else None
+            )
         } if shop else None,
+
+        # -----------------------------------------------------
+        # MONTHLY QUOTA
+        # -----------------------------------------------------
 
         "monthly_quota": quota,
 
+        # -----------------------------------------------------
+        # RATION DRAWN THIS MONTH
+        # -----------------------------------------------------
+
         "quota_drawn_this_month": {
-            "rice_kg": rice_drawn,
-            "wheat_kg": wheat_drawn,
-            "sugar_kg": sugar_drawn
+            "rice_kg": round(
+                rice_drawn,
+                2
+            ),
+            "wheat_kg": round(
+                wheat_drawn,
+                2
+            ),
+            "sugar_kg": round(
+                sugar_drawn,
+                2
+            )
         },
+
+        # -----------------------------------------------------
+        # TOTAL COLLECTION SUMMARY
+        # Works for FPS + HOME DELIVERY
+        # -----------------------------------------------------
+
+        "collection_summary": {
+            "collected": ration_collected,
+
+            "total_collected_kg": round(
+                total_ration_drawn,
+                2
+            ),
+
+            "last_collection_date": (
+                last_collection_date.isoformat()
+                if last_collection_date
+                else None
+            ),
+
+            "last_collection_method": (
+                last_collection_method
+                if last_collection_method
+                else None
+            )
+        },
+
+        # -----------------------------------------------------
+        # REMAINING QUOTA
+        # -----------------------------------------------------
 
         "quota_remaining": {
-            "rice_kg": remaining_rice,
-            "wheat_kg": remaining_wheat,
-            "sugar_kg": remaining_sugar
+            "rice_kg": round(
+                remaining_rice,
+                2
+            ),
+            "wheat_kg": round(
+                remaining_wheat,
+                2
+            ),
+            "sugar_kg": round(
+                remaining_sugar,
+                2
+            )
         },
 
-        "verification_status": verification["verification_status"]
+        "verification_status": (
+            verification[
+                "verification_status"
+            ]
+        )
     }
-
 @router.post("/book-token")
 def book_digital_token(req: BookTokenRequest, db: Session = Depends(get_db)):
     ben = db.query(Beneficiary).filter(
@@ -212,14 +373,14 @@ def book_digital_token(req: BookTokenRequest, db: Session = Depends(get_db)):
 
     slot_info = queue_agent.compute_optimal_slot(
         current_queue_length=len(active_tokens),
-        est_mins_per_person=shop.est_wait_per_person_mins,
+        est_mins_per_person=5,
         is_priority=req.is_priority
     )
 
     slot_info["queue_position"] = queue_position
     slot_info["estimated_wait_minutes"] = max(
     0,
-    (queue_position - 1) * int(shop.est_wait_per_person_mins)
+    (queue_position - 1) * 5
 )
 
     # Generate unique Token Number & QR string
@@ -262,7 +423,7 @@ def book_digital_token(req: BookTokenRequest, db: Session = Depends(get_db)):
         token.queue_position = index
         token.estimated_wait_minutes = max(
     0,
-    (index - 1) * int(shop.est_wait_per_person_mins)
+    (index - 1) * 5
 )
 
     shop.current_queue_count = len(active_tokens)
@@ -331,7 +492,7 @@ def get_active_token(beneficiary_id: int, db: Session = Depends(get_db)):
     ).count()
 
     tok.queue_position = ahead_count + 1
-    tok.estimated_wait_minutes = max(1, (ahead_count + 1) * 4)
+    tok.estimated_wait_minutes = ahead_count * 5
     db.commit()
 
     return {
@@ -361,8 +522,6 @@ def cancel_token(token_id: int, db: Session = Depends(get_db)):
         )
 
     shop = db.query(Shop).filter(Shop.id == tok.shop_id).first()
-    if shop and shop.current_queue_count > 0:
-        shop.current_queue_count -= 1
 
     # Record Audit Log for compliance
     from app.models import AuditLog
@@ -378,6 +537,18 @@ def cancel_token(token_id: int, db: Session = Depends(get_db)):
 
     # Permanently delete uncollected token from tokens table
     db.delete(tok)
+    db.flush()
+
+    if shop:
+        shop.current_queue_count = (
+            db.query(Token)
+            .filter(
+                Token.shop_id == shop.id,
+                Token.status.in_(["booked", "waiting", "called"])
+            )
+            .count()
+        )
+
     db.commit()
     return {"message": "Uncollected token permanently removed from tokens table, active queue, and dashboards."}
 
@@ -450,8 +621,15 @@ def list_grievances(beneficiary_id: int, db: Session = Depends(get_db)):
 @router.get("/announcements")
 def list_announcements(db: Session = Depends(get_db)):
     from app.models import Announcement
-    anns = db.query(Announcement).order_by(Announcement.created_at.desc()).all()
+
+    anns = (
+        db.query(Announcement)
+        .order_by(Announcement.created_at.desc())
+        .all()
+    )
+
     res = []
+
     for a in anns:
         res.append({
             "id": a.id,
@@ -461,24 +639,5 @@ def list_announcements(db: Session = Depends(get_db)):
             "publisher": a.publisher,
             "date": a.created_at.strftime("%Y-%m-%d %I:%M %p")
         })
-    if not res:
-        # Default official PDS announcements
-        res = [
-            {
-                "id": 1,
-                "title": "Pradhan Mantri Garib Kalyan Anna Yojana (PMGKAY) Quota Extension",
-                "content": "Free additional foodgrain allocation extended for all BPL and AAY cardholders across all FPS centers.",
-                "category": "Quota Update",
-                "publisher": "Department of Food & Public Distribution",
-                "date": datetime.utcnow().strftime("%Y-%m-%d %I:%M %p")
-            },
-            {
-                "id": 2,
-                "title": "Digital QR Token Time Slots Implementation",
-                "content": "Beneficiaries can now book 15-minute priority time slots to skip queues. Senior citizens and divyangjan get priority queueing.",
-                "category": "Shop Timing",
-                "publisher": "State PDS Command Control",
-                "date": datetime.utcnow().strftime("%Y-%m-%d %I:%M %p")
-            }
-        ]
+
     return res

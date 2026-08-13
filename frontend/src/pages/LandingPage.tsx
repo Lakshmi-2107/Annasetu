@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Building2, QrCode, Clock, ShieldCheck, Cpu, ArrowRight, 
   MapPin, Search, CheckCircle2, AlertTriangle, Users, Sparkles,
   BarChart3, FileText, ChevronRight, Zap, Check, ExternalLink,
   Newspaper, HelpCircle, UserPlus, Info, BookOpen, Compass
 } from 'lucide-react';
-import { TranslatedText } from '../components/AIWebsiteTranslator.tsx';
+
 interface LandingPageProps {
   onNavigateAuth: () => void;
   onOpenChat: () => void;
@@ -35,40 +35,32 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigateAuth, onOpen
 
   const currentQuota = calculateQuota();
 
-  const liveNewsItems = [
-    {
-      id: 1,
-      tag: "NFSA Policy Update",
-      title: "Union Cabinet Extends Free Ration Distribution Under PMGKAY for 5 Years",
-      date: "August 2026",
-      source: "Press Information Bureau (PIB India)",
-      summary: "The Ministry of Consumer Affairs, Food and Public Distribution announced the continuation of free foodgrains to 81.35 crore beneficiaries under NFSA."
-    },
-    {
-      id: 2,
-      tag: "Digital Token Mandate",
-      title: "Smart QR Time-Slot Queue System Mandated for High-Density Fair Price Shops",
-      date: "July 2026",
-      source: "Department of Food & Public Distribution",
-      summary: "State governments adopt AI-scheduled 15-minute token slots to reduce crowd crowding and eliminate standing in long queues under thermal weather conditions."
-    },
-    {
-      id: 3,
-      tag: "ONORC Extension",
-      title: "One Nation One Ration Card Achieves 100% Inter-State Portability Across 36 States/UTs",
-      date: "June 2026",
-      source: "National Food Security Portal",
-      summary: "Migrant workers can now seamlessly draw subsidized foodgrains from any Fair Price Shop across India using biometric Aadhaar verification."
-    },
-    {
-      id: 4,
-      tag: "FPS Stock Automation",
-      title: "Electronic Point of Sale (ePoS) Devices Upgraded with Auto-Weighing Scales",
-      date: "May 2026",
-      source: "State PDS Technical Wing",
-      summary: "Integration of digital weighing scales directly with ePoS devices prevents under-weighing complaints and ensures transparent 100% accurate distribution."
+  const [pdsNews, setPdsNews] = useState<any[]>([]);
+  const [pdsNewsLoading, setPdsNewsLoading] = useState(false);
+  const [pdsNewsError, setPdsNewsError] = useState<string | null>(null);
+
+  const fetchPdsNews = async () => {
+    try {
+      setPdsNewsLoading(true);
+      setPdsNewsError(null);
+      const response = await fetch('/api/admin/pds-news');
+      if (!response.ok) throw new Error('Failed to fetch live PDS news');
+      const data = await response.json();
+      setPdsNews(Array.isArray(data?.items) ? data.items : []);
+    } catch (error) {
+      console.error('Live PDS news fetch failed:', error);
+      setPdsNewsError('Unable to load the latest official PDS updates right now.');
+      setPdsNews([]);
+    } finally {
+      setPdsNewsLoading(false);
     }
-  ];
+  };
+
+  useEffect(() => {
+    fetchPdsNews();
+    const interval = window.setInterval(fetchPdsNews, 10 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   const [isLocating, setIsLocating] = useState(false);
 
@@ -476,21 +468,41 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigateAuth, onOpen
             <p className="text-xs text-slate-400">Live Policy Updates, PMGKAY Announcements & State Ration Directives</p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {liveNewsItems.map((news) => (
-              <div key={news.id} className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-md border border-amber-500/20 inline-block">
-                  {news.tag}
-                </span>
-                <h3 className="text-sm font-bold text-slate-100 leading-snug">{news.title}</h3>
-                <p className="text-xs text-slate-300 leading-relaxed">{news.summary}</p>
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
-                  <span>Source: {news.source}</span>
-                  <span className="font-mono">{news.date}</span>
+          {pdsNewsLoading && pdsNews.length === 0 ? (
+            <div className="glass-panel p-8 rounded-2xl border border-slate-800 text-center text-xs text-slate-400">
+              Fetching the latest official PDS updates...
+            </div>
+          ) : pdsNewsError && pdsNews.length === 0 ? (
+            <div className="glass-panel p-8 rounded-2xl border border-red-500/20 text-center space-y-3">
+              <p className="text-xs text-red-300">{pdsNewsError}</p>
+              <button onClick={fetchPdsNews} className="text-xs font-bold text-amber-400 hover:text-amber-300">Retry</button>
+            </div>
+          ) : pdsNews.length === 0 ? (
+            <div className="glass-panel p-8 rounded-2xl border border-slate-800 text-center text-xs text-slate-400">
+              No official PDS updates are currently available.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {pdsNews.map((news) => (
+                <div key={news.id || news.url || news.title} className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-2.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-md border border-amber-500/20 inline-block">
+                    {news.tag || 'PDS Update'}
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-100 leading-snug">{news.title}</h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">{news.summary}</p>
+                  <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3 text-[11px] text-slate-400">
+                    <span>Source: {news.source}</span>
+                    <span className="font-mono whitespace-nowrap">{news.date}</span>
+                  </div>
+                  {news.url && (
+                    <a href={news.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-400 hover:text-sky-300">
+                      View official update <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+                    )}
         </div>
       )}
 

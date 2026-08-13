@@ -6,7 +6,7 @@ import random, os, json, urllib.request, urllib.parse, math, secrets
 from dotenv import load_dotenv
 load_dotenv()
 from app.database import get_db
-from app.models import User, Beneficiary, Dealer, Officer, Shop
+from app.models import User, Beneficiary, Dealer, Officer, Shop,Token
 from app.schemas import (
     BeneficiaryRegister, BeneficiaryLogin,
     DealerRegister, DealerLogin,
@@ -204,17 +204,35 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
     clean_ration = req.ration_card_number.strip()
     clean_mobile = req.mobile_number.strip()
 
-    # Find existing beneficiary or create new
+    # Validate selected FPS
+    if req.assigned_shop_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Please select an assigned FPS shop."
+        )
+
+    selected_shop = db.query(Shop).filter(
+        Shop.id == req.assigned_shop_id
+    ).first()
+
+    if not selected_shop:
+        raise HTTPException(
+            status_code=404,
+            detail="Selected FPS shop not found."
+        )
+
+    # Find existing beneficiary
     ben = db.query(Beneficiary).filter(
         (Beneficiary.ration_card_number == clean_ration) |
         (Beneficiary.mobile_number == clean_mobile)
     ).first()
 
-    
-
+    # Update existing beneficiary
     if ben:
-        # User already exists in public.beneficiaries table: update password & profile details
-        user = db.query(User).filter(User.id == ben.user_id).first()
+        user = db.query(User).filter(
+            User.id == ben.user_id
+        ).first()
+
         if not user:
             user = User(
                 mobile_number=clean_mobile,
@@ -224,38 +242,39 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
             db.add(user)
             db.commit()
             db.refresh(user)
+
             ben.user_id = user.id
 
         user.password_hash = hash_password(req.password)
-        ben.head_of_family = req.head_of_family or ben.head_of_family
-        ben.father_name = req.father_name if req.father_name is not None else ben.father_name
-        ben.mother_name = req.mother_name if req.mother_name is not None else ben.mother_name
+
+        ben.head_of_family = req.head_of_family
+        ben.father_name = req.father_name
+        ben.mother_name = req.mother_name
         ben.ration_card_number = clean_ration
         ben.mobile_number = clean_mobile
-        ben.aadhaar_last4 = req.aadhaar_last4 if req.aadhaar_last4 is not None else ben.aadhaar_last4
-        ben.address = req.address if req.address is not None else ben.address
-        ben.district = req.district if req.district is not None else ben.district
-        if req.assigned_shop_id is not None:
-            shop = db.query(Shop).filter(
-                Shop.id == req.assigned_shop_id
-            ).first()
+        ben.category = req.category
+        ben.family_members_count = req.family_members_count
+        ben.aadhaar_last4 = req.aadhaar_last4
+        ben.address = req.address
+        ben.district = req.district
 
-            if not shop:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Selected FPS shop not found."
-                )
-
-            ben.assigned_shop_id = req.assigned_shop_id
+        # Save selected FPS
+        ben.assigned_shop_id = selected_shop.id
 
         if req.face_descriptor is not None:
-            ben.face_descriptor = json.dumps(validate_face_descriptor(req.face_descriptor))
+            ben.face_descriptor = json.dumps(
+                validate_face_descriptor(req.face_descriptor)
+            )
 
         db.commit()
         db.refresh(ben)
+
+    # Create new beneficiary
     else:
-        # Create new user in public.users
-        user = db.query(User).filter(User.mobile_number == clean_mobile).first()
+        user = db.query(User).filter(
+            User.mobile_number == clean_mobile
+        ).first()
+
         if not user:
             user = User(
                 mobile_number=clean_mobile,
@@ -269,19 +288,6 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
             user.password_hash = hash_password(req.password)
             db.commit()
 
-        # Create new beneficiary in public.beneficiaries
-        if req.assigned_shop_id is not None:
-            shop = db.query(Shop).filter(
-                Shop.id == req.assigned_shop_id
-            ).first()
-
-            if not shop:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Selected FPS shop not found."
-                )
-
-
         ben = Beneficiary(
             user_id=user.id,
             ration_card_number=clean_ration,
@@ -294,18 +300,24 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
             aadhaar_last4=req.aadhaar_last4,
             address=req.address,
             district=req.district,
-            assigned_shop_id=req.assigned_shop_id,
+
+            # Save exact selected FPS
+            assigned_shop_id=selected_shop.id,
+
             face_descriptor=(
-                json.dumps(validate_face_descriptor(req.face_descriptor))
+                json.dumps(
+                    validate_face_descriptor(req.face_descriptor)
+                )
                 if req.face_descriptor is not None
                 else None
             )
         )
+
         db.add(ben)
         db.commit()
         db.refresh(ben)
 
-    # Automatically populate/sync MasterBeneficiary in database
+    # Sync MasterBeneficiary
     from app.models import MasterBeneficiary
 
     master_ben = db.query(MasterBeneficiary).filter(
@@ -323,9 +335,11 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
             aadhaar_last4=ben.aadhaar_last4,
             address=ben.address,
             district=ben.district,
-            assigned_shop_id=ben.assigned_shop_id
+            assigned_shop_id=selected_shop.id
         )
+
         db.add(master_ben)
+
     else:
         master_ben.head_of_family = ben.head_of_family
         master_ben.category = ben.category
@@ -335,21 +349,53 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
         master_ben.aadhaar_last4 = ben.aadhaar_last4
         master_ben.address = ben.address
         master_ben.district = ben.district
-        master_ben.assigned_shop_id = ben.assigned_shop_id
+        master_ben.assigned_shop_id = selected_shop.id
 
-   
+    db.commit()
 
-    print(
-        f"SUCCESS: Created/Registered Beneficiary "
-        f"'{ben.head_of_family}' "
-        f"(Card: {ben.ration_card_number}) in Supabase database!"
+    # Fetch actual assigned FPS
+    assigned_shop = db.query(Shop).filter(
+        Shop.id == ben.assigned_shop_id
+    ).first()
+
+    if not assigned_shop:
+        raise HTTPException(
+            status_code=500,
+            detail="Beneficiary was registered, but the assigned FPS could not be loaded."
+        )
+
+    # Calculate live queue and estimated wait for the assigned FPS
+    active_queue_count = (
+        db.query(Token)
+        .filter(
+            Token.shop_id == assigned_shop.id,
+            Token.status.in_(["booked", "waiting", "called"])
+        )
+        .count()
     )
 
+    wait_per_person = 5
+    estimated_wait = active_queue_count * wait_per_person if active_queue_count > 0 else 0
+    queue_count = active_queue_count
+
+    # Log
+    print(
+        f"SUCCESS: Registered Beneficiary "
+        f"'{ben.head_of_family}' "
+        f"(Card: {ben.ration_card_number}) "
+        f"with FPS: {assigned_shop.fps_id} - "
+        f"{assigned_shop.shop_name} | "
+        f"Queue: {queue_count} | "
+        f"Estimated Wait: {estimated_wait} mins"
+    )
+
+    # Create access token
     access_token = create_access_token({
         "sub": user.id,
         "role": "beneficiary"
     })
 
+    # Return complete beneficiary profile
     return TokenResponse(
         access_token=access_token,
         role="beneficiary",
@@ -357,17 +403,40 @@ def register_beneficiary(req: BeneficiaryRegister, db: Session = Depends(get_db)
         profile={
             "id": ben.id,
             "user_id": user.id,
+
             "ration_card_number": ben.ration_card_number,
             "head_of_family": ben.head_of_family,
             "father_name": ben.father_name,
             "mother_name": ben.mother_name,
+
             "category": ben.category,
             "family_members_count": ben.family_members_count,
-            "assigned_shop_id": ben.assigned_shop_id,
+
             "mobile_number": ben.mobile_number,
             "aadhaar_last4": ben.aadhaar_last4,
             "address": ben.address,
-            "district": ben.district
+            "district": ben.district,
+
+            # Assigned FPS ID
+            "assigned_shop_id": assigned_shop.id,
+
+            # Complete assigned FPS details
+            "assigned_shop": {
+                "id": assigned_shop.id,
+                "fps_id": assigned_shop.fps_id,
+                "shop_name": assigned_shop.shop_name,
+                "district": assigned_shop.district,
+                "pincode": assigned_shop.pincode,
+                "state": assigned_shop.state,
+                "address": assigned_shop.address,
+                "opening_time": assigned_shop.opening_time,
+                "closing_time": assigned_shop.closing_time,
+
+                # Queue information
+                "current_queue_count": queue_count,
+                "est_wait_per_person_mins": wait_per_person,
+                "estimated_wait_minutes": round(estimated_wait)
+            }
         }
     )
 
@@ -411,6 +480,18 @@ def login_beneficiary(req: BeneficiaryLogin, db: Session = Depends(get_db)):
             dealer = db.query(Dealer).filter(
                 Dealer.id == shop.dealer_id
             ).first()
+
+        active_queue_count = (
+            db.query(Token)
+            .filter(
+                Token.shop_id == shop.id,
+                Token.status.in_(["booked", "waiting", "called"])
+            )
+            .count()
+        ) if shop else 0
+
+        estimated_wait = active_queue_count * 5 if active_queue_count > 0 else 0
+
         return TokenResponse(
             access_token=access_token,
             role="beneficiary",
@@ -438,8 +519,8 @@ def login_beneficiary(req: BeneficiaryLogin, db: Session = Depends(get_db)):
             "pincode": shop.pincode,
             "state": shop.state,
             "address": shop.address,
-            "current_queue_count": shop.current_queue_count or 0,
-            "est_wait_per_person_mins": shop.est_wait_per_person_mins or 0,
+            "current_queue_count": active_queue_count,
+            "est_wait_per_person_mins": estimated_wait,
             "dealer_name": dealer.name if dealer else None
         } if shop else None
     }
@@ -517,6 +598,17 @@ def get_shops(
             elif code == "PULSES":
                 stock["pulses"] = inventory.stock_available
 
+        active_queue_count = (
+            db.query(Token)
+            .filter(
+                Token.shop_id == shop.id,
+                Token.status.in_(["booked", "waiting", "called"])
+            )
+            .count()
+        )
+
+        estimated_wait = active_queue_count * 5 if active_queue_count > 0 else 0
+
         results.append({
             "id": shop.id,
             "fps_id": shop.fps_id,
@@ -537,14 +629,8 @@ def get_shops(
 
             "opening_time": shop.opening_time,
             "closing_time": shop.closing_time,
-
-            "current_queue_count": (
-                shop.current_queue_count or 0
-            ),
-
-            "est_wait_per_person_mins": (
-                shop.est_wait_per_person_mins or 4.5
-            ),
+            "current_queue_count": active_queue_count,
+            "est_wait_per_person_mins": estimated_wait,
 
             "stock": stock
         })
@@ -863,6 +949,17 @@ def get_me(
                     Dealer.id == shop.dealer_id
                 ).first()
 
+        active_queue_count = (
+            db.query(Token)
+            .filter(
+                Token.shop_id == shop.id,
+                Token.status.in_(["booked", "waiting", "called"])
+            )
+            .count()
+        ) if shop else 0
+
+        estimated_wait = active_queue_count * 5 if active_queue_count > 0 else 0
+
         profile = {
             "id": b.id,
             "ration_card_number": b.ration_card_number,
@@ -887,8 +984,8 @@ def get_me(
                 "pincode": shop.pincode,
                 "state": shop.state,
                 "address": shop.address,
-                "current_queue_count": shop.current_queue_count,
-                "est_wait_per_person_mins": shop.est_wait_per_person_mins,
+                "current_queue_count": active_queue_count,
+                "est_wait_per_person_mins": estimated_wait,
                 "dealer_name": dealer.name if dealer else None
             } if shop else None
     }

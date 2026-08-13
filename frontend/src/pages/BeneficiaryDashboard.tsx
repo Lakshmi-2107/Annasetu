@@ -21,7 +21,7 @@ export const BeneficiaryDashboard: React.FC<BeneficiaryDashboardProps> = ({ onBa
   const profile: any = user?.profile || mockData.entitlement;
 
   const [activeTab, setActiveTab] = useState<
-  'overview' | 'aadhaar' | 'token' | 'delivery' | 'history' | 'grievance'
+  'overview' | 'aadhaar' | 'token' | 'delivery' | 'history' | 'grievance' | 'announcements'
 >('overview');
  
   const [aadhaarInput, setAadhaarInput] = useState(profile.aadhaar_last4 || '8812');
@@ -58,6 +58,7 @@ export const BeneficiaryDashboard: React.FC<BeneficiaryDashboardProps> = ({ onBa
   const [grievanceDesc, setGrievanceDesc] = useState('');
   const [grievanceCategory, setGrievanceCategory] = useState('Under-weighing Anomaly');
   const [isSubmittingGrievance, setIsSubmittingGrievance] = useState(false);
+  const [announcements, setAnnouncements] = useState<any[]>([]);
 
   const shopWaitTrend = [
     { hour: '08 AM', wait: 5 },
@@ -74,13 +75,14 @@ export const BeneficiaryDashboard: React.FC<BeneficiaryDashboardProps> = ({ onBa
     try {
       const benId = profile?.id || user?.id || 1;
 
-      const [entRes, tokRes, txRes, grvRes, deliveryRes] =
+      const [entRes, tokRes, txRes, grvRes, deliveryRes, announcementsRes] =
         await Promise.all([
           api.get(`/beneficiary/entitlement/${benId}`),
           api.get(`/beneficiary/active-token/${benId}`),
           api.get(`/beneficiary/transactions/${benId}`),
           api.get(`/beneficiary/grievances/${benId}`),
-          api.get(`/delivery/my-orders/${benId}`)
+          api.get(`/delivery/my-orders/${benId}`),
+          api.get(`/beneficiary/announcements`)
         ]);
 
       setEntitlement(entRes.data);
@@ -94,9 +96,11 @@ export const BeneficiaryDashboard: React.FC<BeneficiaryDashboardProps> = ({ onBa
       setTransactions(txRes.data);
       setGrievances(grvRes.data);
       setDeliveryOrders(deliveryRes.data || []);
+      setAnnouncements(announcementsRes.data || []);
     } catch (err: any) {
       console.error("Dashboard loading error:", err);
       setActiveToken(null);
+      setAnnouncements([]);
       console.error(
         "Delivery orders error:",
         err?.response?.data || err?.message
@@ -275,10 +279,73 @@ if (!beneficiaryId) {
     }
   };
 
+  // Announcement read/unread state
+  const [readAnnouncementIds, setReadAnnouncementIds] = useState<string[]>([]);
+
+  const getAnnouncementId = (announcement: any) =>
+    String(
+      announcement?.id ??
+        `${announcement?.title || ''}-${announcement?.date || ''}`
+    );
+
+  const unreadAnnouncements = announcements.filter(
+    (announcement) =>
+      !readAnnouncementIds.includes(getAnnouncementId(announcement))
+  );
+
+  useEffect(() => {
+    const userKey = profile?.id || user?.id;
+
+    if (!userKey) return;
+
+    const key = `beneficiary-read-announcements-${userKey}`;
+
+    try {
+      const saved = localStorage.getItem(key);
+
+      if (saved) {
+        const parsed = JSON.parse(saved);
+
+        if (Array.isArray(parsed)) {
+          setReadAnnouncementIds(parsed.map(String));
+        }
+      }
+    } catch {
+      setReadAnnouncementIds([]);
+    }
+  }, [profile?.id, user?.id]);
+
+  const markAnnouncementsAsRead = () => {
+    const userKey = profile?.id || user?.id;
+
+    if (!userKey || announcements.length === 0) return;
+
+    const ids = announcements.map(getAnnouncementId);
+
+    setReadAnnouncementIds(ids);
+
+    try {
+      const key = `beneficiary-read-announcements-${userKey}`;
+      localStorage.setItem(key, JSON.stringify(ids));
+    } catch {
+      // Ignore localStorage errors.
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'announcements' && announcements.length > 0) {
+      markAnnouncementsAsRead();
+    }
+  }, [activeTab, announcements.length]);
+
   const handleTabChange = (
-  tab: 'overview' | 'aadhaar' | 'token' | 'delivery' | 'history' | 'grievance'
+  tab: 'overview' | 'aadhaar' | 'token' | 'delivery' | 'history' | 'grievance' | 'announcements'
 ) => {
     setActiveTab(tab);
+
+    if (tab === 'announcements') {
+      markAnnouncementsAsRead();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -351,8 +418,7 @@ if (!beneficiaryId) {
       <span>• Assigned FPS:</span>
 
       <strong className="text-emerald-400">
-        {profile?.shop_name ||
-          'Sri Lakshmi Venkateshwara FPS Agency (FPS-KA-1001)'}
+        {profile?.assigned_shop?.shop_name || 'No FPS assigned'}
       </strong>
     </p>
 
@@ -440,6 +506,19 @@ if (!beneficiaryId) {
           <FileText className="w-4 h-4" /> Collection Receipts & History
         </button>
         <button
+          onClick={() => handleTabChange('announcements')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+            activeTab === 'announcements' ? 'bg-amber-600 text-white shadow-gold' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <AlertCircle className="w-4 h-4" /> Official Announcements
+          {unreadAnnouncements.length > 0 && (
+            <span className="min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center">
+              {unreadAnnouncements.length}
+            </span>
+          )}
+        </button>
+        <button
           onClick={() => handleTabChange('grievance')}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
             activeTab === 'grievance' ? 'bg-purple-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
@@ -455,21 +534,47 @@ if (!beneficiaryId) {
           {/* Collection Status Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
-              title="This Month Collection Status"
-              value={transactions.length > 0 ? "Collected ✓" : "Pending Collection"}
-              subtitle={transactions.length > 0 ? `Collected on ${transactions[0].created_at}` : "Quota available for August 2026"}
-              icon={CheckCircle2}
-              color={transactions.length > 0 ? "emerald" : "amber"}
-            />
+  title="This Month Collection Status"
+  value={
+    entitlement?.collection_summary?.collected
+      ? "Collected ✓"
+      : "Pending Collection"
+  }
+  subtitle={
+    entitlement?.collection_summary?.collected
+      ? `Collected on ${
+          entitlement.collection_summary.last_collection_date
+            ? new Date(
+                entitlement.collection_summary.last_collection_date
+              ).toLocaleDateString()
+            : "—"
+        }`
+      : "Quota available for August 2026"
+  }
+  icon={CheckCircle2}
+  color={
+    entitlement?.collection_summary?.collected
+      ? "emerald"
+      : "amber"
+  }
+/>
 
-            <StatCard
-              title="Ration Collected Till Date"
-              value={`${transactions.reduce((acc: number, curr: any) => acc + (curr.total_amount || 0), 0) > 0 ? (transactions.length * 21) : 0} kg`}
-              subtitle={transactions.length > 0 ? "Lifetime NFSA Subsidized Grain" : "0 kg collected this month"}
-              icon={ShoppingBag}
-              color="sky"
-            />
-
+<StatCard
+  title="Ration Collected Till Date"
+  value={`${Number(
+    entitlement?.collection_summary?.total_collected_kg || 0
+  ).toLocaleString()} kg`}
+  subtitle={
+    entitlement?.collection_summary?.collected
+      ? `${
+          entitlement.collection_summary.last_collection_method ||
+          "Ration Collection"
+        } • This month's recorded distribution`
+      : "0 kg collected this month"
+  }
+  icon={ShoppingBag}
+  color="sky"
+/>
             <StatCard
               title="Active Digital Token"
               value={activeToken ? activeToken.token_number : "No Active Token"}
@@ -585,23 +690,114 @@ if (!beneficiaryId) {
               ? "Person"
               : "Persons"
           } Ahead`
-        : profile?.assigned_shop
-          ? `${profile.assigned_shop.current_queue_count || 0} Persons Waiting`
+        : (entitlement?.assigned_shop || profile?.assigned_shop)
+          ? `${(entitlement?.assigned_shop || profile?.assigned_shop).current_queue_count || 0} Persons Waiting`
           : "0 Persons Waiting"}
   </span>
 </div>
                 <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800">
-                  <span className="text-[10px] text-slate-400 block font-sans uppercase">Est. Wait Time</span>
-                  <span className="font-bold text-sky-400">
-                    {activeDeliveryOrder
-  ? "Not applicable"
-  : profile?.assigned_shop
-    ? `~${profile.assigned_shop.est_wait_per_person_mins || 0} Mins`
-    : "0 Mins"}
-                  </span>
-                </div>
+  <span className="text-[10px] text-slate-400 block font-sans uppercase">
+    Est. Wait Time
+  </span>
+
+  <span className="font-bold text-sky-400">
+    {activeDeliveryOrder
+      ? "Not applicable"
+      : (entitlement?.assigned_shop || profile?.assigned_shop)
+        ? `~${Math.round(
+            ((entitlement?.assigned_shop || profile?.assigned_shop).current_queue_count || 0) *
+            ((entitlement?.assigned_shop || profile?.assigned_shop).est_wait_per_person_mins || 0)
+          )} Mins`
+        : "0 Mins"}
+  </span>
+</div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: OFFICIAL GOVERNMENT ANNOUNCEMENTS */}
+      {activeTab === 'announcements' && (
+        <div className="space-y-6 animate-in fade-in max-w-4xl mx-auto">
+          <div className="glass-panel p-6 sm:p-8 rounded-3xl border border-slate-800 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5 text-amber-400" />
+                  Official Government Announcements
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Important notices published by the District Supply Office
+                </p>
+              </div>
+              <span className="text-[10px] font-bold font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-full">
+                OFFICIAL
+              </span>
+            </div>
+
+            {announcements.length === 0 ? (
+              <div className="p-8 text-center rounded-2xl bg-slate-950 border border-slate-800">
+                <AlertCircle className="w-8 h-8 mx-auto text-slate-600 mb-3" />
+                <p className="text-sm font-bold text-slate-300">No Government Announcements</p>
+                <p className="text-xs text-slate-500 mt-1">New official PDS notices will appear here.</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {announcements.map((announcement) => {
+                  const isEmergency = announcement.category === 'Emergency Alert';
+                  const isQuota = announcement.category === 'Quota Update';
+                  const isTiming = announcement.category === 'Shop Timing';
+
+                  const cardClass = isEmergency
+                    ? 'border-red-500/40 bg-red-500/5'
+                    : isQuota
+                    ? 'border-emerald-500/30 bg-emerald-500/5'
+                    : isTiming
+                    ? 'border-amber-500/30 bg-amber-500/5'
+                    : 'border-sky-500/30 bg-sky-500/5';
+
+                  const categoryClass = isEmergency
+                    ? 'text-red-400 bg-red-500/10 border-red-500/20'
+                    : isQuota
+                    ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                    : isTiming
+                    ? 'text-amber-400 bg-amber-500/10 border-amber-500/20'
+                    : 'text-sky-400 bg-sky-500/10 border-sky-500/20';
+
+                  return (
+                    <div key={announcement.id} className={`p-4 sm:p-5 rounded-2xl border ${cardClass}`}>
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className={`text-[10px] font-bold uppercase font-mono px-2.5 py-1 rounded-full border ${categoryClass}`}>
+                            {announcement.category}
+                          </span>
+                          {isEmergency && (
+                            <span className="text-[9px] font-bold text-red-400 uppercase font-mono">
+                              ⚠ Important
+                            </span>
+                          )}
+                        </div>
+                        <div>
+                          <h3 className="text-sm sm:text-base font-bold text-slate-100">
+                            {announcement.title}
+                          </h3>
+                          <p className="text-xs text-slate-300 leading-relaxed mt-2">
+                            {announcement.content}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-slate-500 font-mono border-t border-slate-800/70 pt-3">
+                          <span>
+                            Published by: <strong className="text-slate-400">{announcement.publisher}</strong>
+                          </span>
+                          <span>{announcement.date}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -755,7 +951,7 @@ if (!beneficiaryId) {
                     {activeDeliveryOrder.order_code}
                   </strong>
                   <span className="block mt-1 text-slate-400">
-                    Status: {String(activeDeliveryOrder.status || 'PENDING').replaceAll('_', ' ')}
+                    Status: {String(activeDeliveryOrder.status || 'PENDING').replace(/_/g, ' ')}
                   </span>
                 </p>
               )}
@@ -830,7 +1026,7 @@ if (!beneficiaryId) {
                               : "bg-amber-500/10 text-amber-400 border-amber-500/20"
                         }`}
                       >
-                        {currentStatus.replaceAll("_", " ")}
+                        {currentStatus.replace(/_/g, ' ')}
                       </span>
                     </div>
 
@@ -889,7 +1085,7 @@ if (!beneficiaryId) {
                                       : "text-slate-600"
                                   }`}
                                 >
-                                  {step.replaceAll("_", " ")}
+                                  {step.replace(/_/g, ' ')}
                                 </span>
                               </div>
                             );
