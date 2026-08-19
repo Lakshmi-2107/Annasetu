@@ -798,71 +798,98 @@ def get_shops(
 
     shops = query.all()
 
+    if not shops:
+        return []
+
+    shop_ids = [shop.id for shop in shops]
+
+    # ---------------------------------------------------------
+    # LOAD ALL INVENTORY IN ONE QUERY
+    # ---------------------------------------------------------
+    inventory_rows = (
+        db.query(Inventory, Product)
+        .join(Product, Inventory.product_id == Product.id)
+        .filter(Inventory.shop_id.in_(shop_ids))
+        .all()
+    )
+
+    stock_by_shop = {}
+
+    for inventory, product in inventory_rows:
+        if inventory.shop_id not in stock_by_shop:
+            stock_by_shop[inventory.shop_id] = {
+                "rice": 0,
+                "wheat": 0,
+                "sugar": 0,
+                "oil": 0,
+                "pulses": 0
+            }
+
+        code = (product.code or "").upper()
+
+        if code == "RICE":
+            stock_by_shop[inventory.shop_id]["rice"] = inventory.stock_available
+
+        elif code == "WHEAT":
+            stock_by_shop[inventory.shop_id]["wheat"] = inventory.stock_available
+
+        elif code == "SUGAR":
+            stock_by_shop[inventory.shop_id]["sugar"] = inventory.stock_available
+
+        elif code == "OIL":
+            stock_by_shop[inventory.shop_id]["oil"] = inventory.stock_available
+
+        elif code == "PULSES":
+            stock_by_shop[inventory.shop_id]["pulses"] = inventory.stock_available
+
+    # ---------------------------------------------------------
+    # LOAD ALL ACTIVE QUEUES IN ONE QUERY
+    # ---------------------------------------------------------
+    queue_rows = (
+        db.query(Token.shop_id)
+        .filter(
+            Token.shop_id.in_(shop_ids),
+            Token.status.in_(
+                ["booked", "waiting", "called"]
+            )
+        )
+        .all()
+    )
+
+    queue_counts = {}
+
+    for row in queue_rows:
+        shop_id = row[0]
+        queue_counts[shop_id] = (
+            queue_counts.get(shop_id, 0) + 1
+        )
+
+    # ---------------------------------------------------------
+    # BUILD RESPONSE
+    # ---------------------------------------------------------
     results = []
 
     for shop in shops:
 
-        # -----------------------------
-        # INVENTORY
-        # -----------------------------
-        inventory_items = (
-            db.query(Inventory, Product)
-            .join(Product, Inventory.product_id == Product.id)
-            .filter(Inventory.shop_id == shop.id)
-            .all()
+        queue_count = queue_counts.get(shop.id, 0)
+
+        estimated_wait = (
+            queue_count * 5
+            if queue_count > 0
+            else 0
         )
 
-        stock = {
-            "rice": 0,
-            "wheat": 0,
-            "sugar": 0,
-            "oil": 0,
-            "pulses": 0
-        }
-
-        for inventory, product in inventory_items:
-            code = (product.code or "").upper()
-
-            if code == "RICE":
-                stock["rice"] = inventory.stock_available
-
-            elif code == "WHEAT":
-                stock["wheat"] = inventory.stock_available
-
-            elif code == "SUGAR":
-                stock["sugar"] = inventory.stock_available
-
-            elif code == "OIL":
-                stock["oil"] = inventory.stock_available
-
-            elif code == "PULSES":
-                stock["pulses"] = inventory.stock_available
-
-        # -----------------------------
-        # REAL-TIME ACTIVE QUEUE
-        # -----------------------------
-        active_queue_count = (
-            db.query(Token)
-            .filter(
-                Token.shop_id == shop.id,
-                Token.status.in_(
-                    ["booked", "waiting", "called"]
-                )
-            )
-            .count()
+        stock = stock_by_shop.get(
+            shop.id,
+            {
+                "rice": 0,
+                "wheat": 0,
+                "sugar": 0,
+                "oil": 0,
+                "pulses": 0
+            }
         )
 
-        # -----------------------------
-        # ESTIMATED WAIT TIME
-        # -----------------------------
-        if active_queue_count > 0:
-            average_wait = active_queue_count * 5
-        else:
-            average_wait = 0
-
-        # -----------------------------
-        # SHOP RESULT
-        # -----------------------------
         results.append({
             "id": shop.id,
             "fps_id": shop.fps_id,
@@ -883,9 +910,8 @@ def get_shops(
             "opening_time": shop.opening_time,
             "closing_time": shop.closing_time,
 
-            # LIVE values from Token table
-            "current_queue_count": active_queue_count,
-            "est_wait_per_person_mins": average_wait,
+            "current_queue_count": queue_count,
+            "est_wait_per_person_mins": estimated_wait,
 
             "stock": stock
         })

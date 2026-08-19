@@ -1,3 +1,6 @@
+
+
+
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { StatCard } from '../components/StatCard';
@@ -121,8 +124,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToHome }) 
   api.get('/admin/fraud-alerts'),
   api.get('/admin/grievances'),
   api.get('/admin/shops'),
-api.get('/admin/beneficiaries'),
-api.get('/admin/inventory-analytics'),
+ 
+  api.get('/admin/beneficiaries'),
+  api.get('/admin/inventory-analytics'),
   api.get('/admin/revenue-analytics'),
   api.get('/admin/subsidy-analytics'),
   api.get('/admin/fps-analytics'),
@@ -180,6 +184,8 @@ const shpRes =
     ? shpResult.value
     : null;
 
+
+
 const inventoryRes =
   inventoryResult.status === 'fulfilled'
     ? inventoryResult.value
@@ -230,7 +236,21 @@ if (grvRes?.data) {
 }
 
 if (shpRes?.data) {
-  setShopsList(shpRes.data);
+  const shopData = shpRes.data;
+
+  const shops = Array.isArray(shopData)
+    ? shopData
+    : Array.isArray(shopData.results)
+    ? shopData.results
+    : Array.isArray(shopData.shops)
+    ? shopData.shops
+    : Array.isArray(shopData.fps_shops)
+    ? shopData.fps_shops
+    : Array.isArray(shopData.data)
+    ? shopData.data
+    : [];
+  
+  setShopsList(shops);
 }
 if (
   beneficiariesResult.status === 'fulfilled' &&
